@@ -38,17 +38,30 @@
 #define PN532_HAL2_TIMEOUT_MS 100U
 #endif
 
+/* Startup timing and firmware command retry policy used by pn532_init(). */
+#ifndef PN532_HAL2_STARTUP_DELAY_MS
+#define PN532_HAL2_STARTUP_DELAY_MS 500U
+#endif
+
+#ifndef PN532_HAL2_FIRMWARE_RETRIES
+#define PN532_HAL2_FIRMWARE_RETRIES 2U
+#endif
+
+#ifndef PN532_HAL2_RETRY_DELAY_MS
+#define PN532_HAL2_RETRY_DELAY_MS 200U
+#endif
+
+/* Recover the configured bus once during init if SDA is held low. */
+#ifndef PN532_HAL2_ENABLE_BUS_RECOVERY
+#define PN532_HAL2_ENABLE_BUS_RECOVERY 1
+#endif
+
 #ifndef PN532_HAL2_LOG_CALLBACK
 #define PN532_HAL2_LOG_CALLBACK 0
 #endif
 
 #ifndef PN532_HAL2_MIFARE_KEY_INITIALIZER
 #define PN532_HAL2_MIFARE_KEY_INITIALIZER {0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU}
-#endif
-
-/* Set to 1 project-wide to compile the optional blocking UART demo. */
-#ifndef PN532_HAL2_ENABLE_DEMO
-#define PN532_HAL2_ENABLE_DEMO 0
 #endif
 
 /* -------------------------------------------------------------------------- */
@@ -102,8 +115,12 @@
 #define PN532_UID_MAX_LENGTH 10U
 /* Usable data bytes across the 45 data blocks of a MIFARE Classic 1K tag. */
 #define PN532_CLASSIC1K_NDEF_CAPACITY 720U
-/* Maximum NDEF message size supported for the M24SR64-Y Type 4 Tag file. */
-#define PN532_M24SR64Y_NDEF_CAPACITY 8190U
+/* Maximum NDEF message size accepted by the generic Type 4 implementation. */
+#define PN532_TYPE4_NDEF_CAPACITY 8190U
+
+/* MIFARE Classic authentication selectors. */
+#define PN532_MIFARE_KEY_A 0x60U
+#define PN532_MIFARE_KEY_B 0x61U
 
 /* -------------------------------------------------------------------------- */
 /* Return codes                                                               */
@@ -154,8 +171,8 @@ typedef struct {
 } pn532_tag_info_t;
 
 /*
- * Runtime state for one PN532 reader.
- * Initialize I2C with CubeMX2 before use. Calls block and must be serialized.
+ * Runtime state for one PN532 reader. Call pn532_init() after platform startup.
+ * Calls block and must be serialized for each reader instance.
  */
 typedef struct {
     hal_i2c_handle_t *i2c;       /* Initialized HAL2 handle selected above. */
@@ -166,20 +183,15 @@ typedef struct {
     volatile uint8_t card_detected; /* Updated by pn532_card_detector_update(). */
 } pn532_hal2_t;
 
-/* Create a reader instance from the project-wide settings above. */
-#define PN532_HAL2_DEVICE_INITIALIZER \
-    { \
-        .i2c = PN532_I2C_GET_HANDLE(), \
-        .address_7bit = PN532_HAL2_ADDRESS_7BIT, \
-        .timeout_ms = PN532_HAL2_TIMEOUT_MS, \
-        .log = PN532_HAL2_LOG_CALLBACK, \
-        .mifare_key = PN532_HAL2_MIFARE_KEY_INITIALIZER, \
-        .card_detected = 0U \
-    }
+/* Zero-initialize a reader, then pass it to pn532_init(). */
+#define PN532_HAL2_DEVICE_INITIALIZER {0}
 
 /* -------------------------------------------------------------------------- */
 /* Reader setup and tag detection                                             */
 /* -------------------------------------------------------------------------- */
+
+/* Bind configured HAL2 I2C, recover a stuck bus if enabled, and configure PN532. */
+int pn532_init(pn532_hal2_t *dev);
 
 /* Read IC, firmware version and feature flags. */
 hal_status_t pn532_read_firmware(pn532_hal2_t *dev, uint8_t version[4]);
@@ -241,19 +253,5 @@ int pn532_ndef_message_to_uri(const uint8_t *message, uint16_t message_length,
 int pn532_write_ndef_message(pn532_hal2_t *dev, const pn532_tag_info_t *tag,
                              uint8_t key_command, const uint8_t *message,
                              uint16_t message_length);
-
-/* Replace a matching Text record on the demonstrated tag; this is demo-specific. */
-int pn532_mifare_replace_ndef_text(pn532_hal2_t *dev, const uint8_t expected_uid[4],
-                                   const char *old_text, const char *new_text,
-                                   uint8_t key_command);
-
-/* -------------------------------------------------------------------------- */
-/* Optional legacy UART demo                                                  */
-/* -------------------------------------------------------------------------- */
-
-#if PN532_HAL2_ENABLE_DEMO
-/* Blocking demonstration loop; requires an initialized UART. */
-void pn532_demo_run(pn532_hal2_t *dev, hal_uart_handle_t *uart);
-#endif
 
 #endif /* PN532_HAL2_H */

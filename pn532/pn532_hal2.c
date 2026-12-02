@@ -5,6 +5,7 @@
  */
 
 #include "pn532_hal2.h"
+#include "i2c_bus_recovery.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -34,6 +35,48 @@ static int pn532_hal_result(hal_status_t status)
     if (status == HAL_OK) return PN532_RESULT_OK;
     if (status == HAL_TIMEOUT) return PN532_RESULT_TIMEOUT;
     return PN532_RESULT_COMMUNICATION;
+}
+
+int pn532_init(pn532_hal2_t *dev)
+{
+    if (dev == NULL)
+        return PN532_RESULT_INVALID_ARGUMENT;
+
+    /* Resolve all PN532 defaults here so application code only declares a reader. */
+    *dev = (pn532_hal2_t) {
+        .i2c = PN532_I2C_GET_HANDLE(),
+        .address_7bit = PN532_HAL2_ADDRESS_7BIT,
+        .timeout_ms = PN532_HAL2_TIMEOUT_MS,
+        .log = PN532_HAL2_LOG_CALLBACK,
+        .mifare_key = PN532_HAL2_MIFARE_KEY_INITIALIZER,
+        .card_detected = 0U
+    };
+
+    if (dev->i2c == NULL)
+        return PN532_RESULT_INVALID_ARGUMENT;
+
+#if PN532_HAL2_ENABLE_BUS_RECOVERY
+    if (i2c_bus_recover_if_sda_low() != 0)
+        return PN532_RESULT_COMMUNICATION;
+#endif
+
+    HAL_Delay(PN532_HAL2_STARTUP_DELAY_MS);
+
+    uint8_t firmware[4];
+    hal_status_t firmware_status = HAL_ERROR;
+    for (uint32_t attempt = 0U; attempt < PN532_HAL2_FIRMWARE_RETRIES; attempt++)
+    {
+        firmware_status = pn532_read_firmware(dev, firmware);
+        if (firmware_status == HAL_OK)
+            break;
+        if ((attempt + 1U) < PN532_HAL2_FIRMWARE_RETRIES)
+            HAL_Delay(PN532_HAL2_RETRY_DELAY_MS);
+    }
+
+    if (firmware_status != HAL_OK)
+        return pn532_hal_result(firmware_status);
+
+    return pn532_sam_configuration(dev);
 }
 
 hal_status_t pn532_read_firmware(pn532_hal2_t *dev, uint8_t version[4])
@@ -495,104 +538,6 @@ int pn532_mifare_write_block(pn532_hal2_t *dev, uint8_t block, const uint8_t dat
     if (response[4] != 3U || response[8] != 0U)
         return response[8] == 0x14U ? PN532_RESULT_AUTHENTICATION : PN532_RESULT_PROTOCOL;
     return PN532_RESULT_OK;
-}
-
-int pn532_mifare_replace_ndef_text(pn532_hal2_t *dev, const uint8_t expected_uid[4],
-                                   const char *old_text, const char *new_text,
-                                   uint8_t key_command)
-{
-    static const char expected_old[] = "Red Tag";
-    static const char expected_new[] = "PR TechTalk";
-    static const uint8_t uid_target[4] = {0x02U, 0x34U, 0x60U, 0x93U};
-
-    if (dev == NULL || expected_uid == NULL || old_text == NULL || new_text == NULL ||
-        key_command != 0x61U || memcmp(expected_uid, uid_target, sizeof(uid_target)) != 0 ||
-        strcmp(old_text, expected_old) != 0 || strcmp(new_text, expected_new) != 0)
-        return PN532_RESULT_INVALID_ARGUMENT;
-
-    uint8_t uid[10], uid_length = 0U, sak = 0U;
-    uint16_t atqa = 0U;
-    int result = pn532_read_uid(dev, uid, &uid_length, &atqa, &sak);
-    if (result != PN532_RESULT_OK)
-        return result;
-    if (uid_length != 4U || memcmp(uid, uid_target, sizeof(uid_target)) != 0)
-        return PN532_RESULT_TAG_MISMATCH;
-    if (atqa != 0x0004U || sak != 0x08U)
-        return PN532_RESULT_INVALID_ARGUMENT;
-
-    uint8_t block4[16], block5[16];
-    result = pn532_mifare_authenticate(dev, uid, uid_length, 4U, key_command);
-    if (result != PN532_RESULT_OK)
-        return result;
-    result = pn532_mifare_read_block(dev, 4U, block4);
-    if (result != PN532_RESULT_OK)
-        return result;
-    result = pn532_mifare_read_block(dev, 5U, block5);
-    if (result != PN532_RESULT_OK)
-        return result;
-
-    if (block4[2] != 0x03U || block4[4] != 0xD1U || block4[5] != 0x01U ||
-        block4[7] != 0x54U || block4[8] != 0x02U ||
-        block4[9] != 0x65U || block4[10] != 0x6EU)
-        return PN532_RESULT_NDEF_MISMATCH;
-
-    uint8_t old_header = (block4[3] == 0x0EU && block4[6] == 0x0AU);
-    uint8_t new_header = (block4[3] == 0x12U && block4[6] == 0x0EU);
-    uint8_t old_prefix = memcmp(&block4[11], "Red T", 5U) == 0;
-    uint8_t new_prefix = memcmp(&block4[11], "PR Te", 5U) == 0;
-    uint8_t old_suffix = memcmp(block5, "ag", 2U) == 0 && block5[2] == 0xFEU;
-    uint8_t new_suffix = memcmp(block5, "chTalk", 6U) == 0 && block5[6] == 0xFEU;
-    for (uint8_t i = (old_suffix ? 3U : 7U); i < 16U; i++)
-    {
-        if (block5[i] != 0U)
-            return PN532_RESULT_NDEF_MISMATCH;
-    }
-    if ((!old_header && !new_header) || (!old_prefix && !new_prefix) ||
-        (!old_suffix && !new_suffix))
-        return PN532_RESULT_NDEF_MISMATCH;
-
-    if (new_header && new_prefix && new_suffix)
-        return PN532_RESULT_OK;
-
-    block4[3] = 0x12U;
-    block4[6] = 0x0EU;
-    memcpy(&block4[11], "PR Te", 5U);
-    memcpy(block5, "chTalk", 6U);
-    block5[6] = 0xFEU;
-
-    if (!new_suffix)
-    {
-        result = pn532_mifare_authenticate(dev, uid, uid_length, 5U, key_command);
-        if (result != PN532_RESULT_OK)
-            return result;
-        result = pn532_mifare_write_block(dev, 5U, block5);
-        if (result != PN532_RESULT_OK)
-            return result;
-    }
-
-    if (!new_header || !new_prefix)
-    {
-        result = pn532_mifare_authenticate(dev, uid, uid_length, 4U, key_command);
-        if (result != PN532_RESULT_OK)
-            return result;
-        result = pn532_mifare_write_block(dev, 4U, block4);
-        if (result != PN532_RESULT_OK)
-            return result;
-    }
-
-    result = pn532_mifare_authenticate(dev, uid, uid_length, 4U, key_command);
-    if (result != PN532_RESULT_OK)
-        return result;
-    uint8_t verify_data[16];
-    result = pn532_mifare_read_block(dev, 4U, verify_data);
-    if (result != PN532_RESULT_OK)
-        return result;
-    if (memcmp(verify_data, block4, 16U) != 0)
-        return PN532_RESULT_WRITE_VERIFY;
-    result = pn532_mifare_read_block(dev, 5U, verify_data);
-    if (result != PN532_RESULT_OK)
-        return result;
-    return memcmp(verify_data, block5, 16U) == 0 ? PN532_RESULT_OK : PN532_RESULT_WRITE_VERIFY;
 }
 
 static int pn532_collect_classic1k_data(pn532_hal2_t *dev,
@@ -1280,203 +1225,3 @@ int pn532_write_ndef_message(pn532_hal2_t *dev, const pn532_tag_info_t *tag,
     }
     return PN532_RESULT_OK;
 }
-
-
-#if PN532_HAL2_ENABLE_DEMO
-/* UART output belongs to the optional demo; the driver uses its log callback. */
-static void uart_print(hal_uart_handle_t *uart, const char *text)
-{
-    (void)HAL_UART_Transmit(uart, text, strlen(text), 1000U);
-}
-
-/* Blocking demonstration: initialize the reader and dump detected Classic 1K tags.
- * Keep the tag on the antenna until the dump completes.
- */
-void pn532_demo_run(pn532_hal2_t *dev, hal_uart_handle_t *uart)
-{
-    /* Allow the PN532 to complete power-up. */
-    HAL_Delay(500);
-
-    uint8_t version[4];
-    char message[96];
-
-    /* Clear the terminal and move the cursor home. */
-    uart_print(uart, "\033[2J\033[H");
-    uart_print(uart, "Startar PN532 I2C-test...\r\n\r\n");
-
-    hal_status_t probe_status = HAL_I2C_MASTER_PollForSlaveReady(
-            dev->i2c, (dev->address_7bit << 1), dev->timeout_ms);
-    snprintf(message, sizeof(message), "I2C probe HAL status: 0x%08lX, address: 0x%02X\r\n",
-             (unsigned long)probe_status, (unsigned int)(dev->address_7bit << 1));
-    uart_print(uart, message);
-    if (probe_status != HAL_OK)
-    {
-        uart_print(uart, "Adressprov misslyckades. Provar firmwarekommandot...\r\n");
-    }
-    /* A failed address-only probe must not prevent command-based detection. */
-    {
-
-        hal_status_t firmware_status = HAL_ERROR;
-
-        for (uint32_t attempt = 0; attempt < 2U; attempt++)
-        {
-            firmware_status = pn532_read_firmware(dev, version);
-
-            if (firmware_status == HAL_OK)
-            {
-                break;
-            }
-
-            HAL_Delay(200);
-        }
-
-        if (firmware_status == HAL_OK)
-        {
-            snprintf(message, sizeof(message),
-                     "Firmware: %u.%u, IC: 0x%02X, support: 0x%02X\r\n",
-                     version[1], version[2], version[0], version[3]);
-            uart_print(uart, message);
-        }
-        else
-        {
-            uart_print(uart, "Firmwarelasning misslyckades efter tva forsok.\r\n");
-            return;
-        }
-
-        if (pn532_sam_configuration(dev) != 0)
-        {
-            uart_print(uart, "SAM-konfiguration misslyckades\r\n");
-        }
-        else
-        {
-            uart_print(uart, "SAM-konfiguration klar\r\n");
-        }
-
-        uart_print(uart, "Soker efter tag...\r\n");
-        uint8_t previous_uid[10];
-        uint8_t previous_uid_length = 0U;
-        uint8_t missed_detections = 0U;
-        while (1)
-        {
-            uint8_t uid[10];
-            uint8_t uid_length = 0U;
-            uint16_t atqa = 0U;
-            uint8_t sak = 0U;
-            int tag_status = pn532_read_uid(dev, uid, &uid_length, &atqa, &sak);
-
-            if (tag_status == PN532_RESULT_OK)
-            {
-                missed_detections = 0U;
-                if (previous_uid_length == uid_length &&
-                    memcmp(previous_uid, uid, uid_length) == 0)
-                {
-                    HAL_Delay(1000);
-                    continue;
-                }
-                memcpy(previous_uid, uid, uid_length);
-                previous_uid_length = uid_length;
-                uart_print(uart, "Tag hittad, UID: ");
-                for (uint8_t i = 0; i < uid_length; i++)
-                {
-                    snprintf(message, sizeof(message), "%02X ", uid[i]);
-                    uart_print(uart, message);
-                }
-                snprintf(message, sizeof(message),
-                         "(ATQA: 0x%04X, SAK: 0x%02X)\r\n", atqa, sak);
-                uart_print(uart, message);
-
-                static const uint8_t text_tag_uid[4] = {0x02U, 0x34U, 0x60U, 0x93U};
-                if (memcmp(uid, text_tag_uid, sizeof(text_tag_uid)) == 0)
-                {
-                    uart_print(uart, "Bekraftad malbricka. Byter NDEF-text Red Tag till PR TechTalk...\r\n");
-                    int write_status = pn532_mifare_replace_ndef_text(
-                        dev, text_tag_uid, "Red Tag", "PR TechTalk", 0x61U);
-                    if (write_status == PN532_RESULT_OK)
-                        uart_print(uart, "Skrivning verifierad.\r\n");
-                    else
-                    {
-                        snprintf(message, sizeof(message), "NDEF-skrivning avbruten/fel: %d (%s)\r\n", write_status,
-                                 write_status == PN532_RESULT_NO_TAG ? "ingen tagg" :
-                                 write_status == PN532_RESULT_TAG_MISMATCH ? "UID matchar inte" :
-                                 write_status == PN532_RESULT_NDEF_MISMATCH ? "NDEF-text matchar inte" :
-                                 write_status == PN532_RESULT_WRITE_VERIFY ? "block kunde inte verifieras efter skrivning" :
-                                 write_status == PN532_RESULT_AUTHENTICATION ? "autentisering misslyckades" :
-                                 write_status == PN532_RESULT_TIMEOUT ? "timeout" :
-                                 write_status == PN532_RESULT_PROTOCOL ? "ogiltig NDEF/protokoll" :
-                                 write_status == PN532_RESULT_COMMUNICATION ? "I2C-fel" : "annat fel");
-                        uart_print(uart, message);
-                    }
-                }
-
-                if (atqa == 0x0004U && sak == 0x08U && uid_length == 4U)
-                {
-                    uint8_t block_data[16];
-                    uart_print(uart, "Laser Classic 1K med standardnyckel FF FF FF FF FF FF, Key A/B\r\n");
-                    for (uint8_t sector = 0U; sector < 16U; sector++)
-                    {
-                        uint8_t first_block = sector * 4U;
-                        int authenticated = 0;
-                        for (uint8_t key_command = 0x60U; key_command <= 0x61U; key_command++)
-                        {
-                            uint8_t selected_uid[10], selected_length, selected_sak;
-                            uint16_t selected_atqa;
-                            if (pn532_read_uid(dev, selected_uid, &selected_length, &selected_atqa, &selected_sak) != PN532_RESULT_OK ||
-                                selected_length != uid_length || memcmp(selected_uid, uid, uid_length) != 0)
-                                break;
-                            if (pn532_mifare_authenticate(dev, uid, uid_length, first_block, key_command) == 0)
-                            {
-                                authenticated = 1;
-                                snprintf(message, sizeof(message), "Sektor %u: Key %c godkand\r\n", sector,
-                                         key_command == 0x60U ? 'A' : 'B');
-                                uart_print(uart, message);
-                                break;
-                            }
-                        }
-                        if (!authenticated)
-                        {
-                            snprintf(message, sizeof(message), "Sektor %u: kunde inte autentiseras/valjas\r\n", sector);
-                            uart_print(uart, message);
-                            continue;
-                        }
-                        for (uint8_t block = first_block; block < first_block + 4U; block++)
-                        {
-                        if (pn532_mifare_read_block(dev, block, block_data) != 0)
-                            break;
-                        snprintf(message, sizeof(message), "Block %u: ", block);
-                        uart_print(uart, message);
-                        for (uint8_t i = 0; i < 16U; i++)
-                        {
-                            snprintf(message, sizeof(message), "%02X ", block_data[i]);
-                            uart_print(uart, message);
-                        }
-                        uart_print(uart, "\r\n");
-                        }
-                    }
-                }
-                uart_print(uart, "Lasning avslutad. Ta bort taggen innan den lases igen.\r\n");
-            }
-            else if (tag_status == PN532_RESULT_NO_TAG)
-            {
-                /* Require three missed detections before reading the same UID again. */
-                if (previous_uid_length != 0U)
-                {
-                    missed_detections++;
-                    if (missed_detections >= 3U)
-                    {
-                        previous_uid_length = 0U;
-                        missed_detections = 0U;
-                        uart_print(uart, "Taggen har inte detekterats tre ganger. Redo for ny lasning.\r\n");
-                    }
-                }
-            }
-            else
-            {
-                uart_print(uart, "Taglasning misslyckades\r\n");
-            }
-
-            HAL_Delay(1000);
-        }
-    }
-
-}
-#endif
