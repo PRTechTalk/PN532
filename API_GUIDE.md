@@ -36,19 +36,36 @@ For I2C2 or I2C3 recovery, define `PN532_I2C_SCL_PORT`, `PN532_I2C_SCL_PIN`, `PN
 Declare one reader instance and initialize after platform startup:
 
 ```c
+#include "main.h"
 #include "pn532_hal2.h"
+#include <stdio.h>
 
 static pn532_hal2_t nfc = PN532_HAL2_DEVICE_INITIALIZER;
 
-/* After mx_system_init() has initialized HAL2 and I2C: */
-int result = pn532_init(&nfc);
-if (result != PN532_RESULT_OK)
+int main(void)
 {
-    /* Handle initialization error. */
+    if (mx_system_init() != SYSTEM_OK)
+        return -1;
+
+    /* HAL2, I2C and the debug UART are ready now. */
+    printf("Initializing PN532...\r\n");
+    int result = pn532_init(&nfc);
+    if (result != PN532_RESULT_OK)
+    {
+        printf("PN532 initialization failed: %s (%d)\r\n",
+               pn532_result_string((pn532_result_t)result), result);
+        while (1) { }
+    }
+
+    printf("PN532 initialized; SAM configured.\r\n");
+    while (1)
+    {
+        HAL_Delay(1000U);
+    }
 }
 ```
 
-The initializer is `{0}` and works at file scope. `pn532_init()` fills the configuration, runs bus recovery if enabled, retries the firmware query according to the header settings, and configures SAM mode with finite passive-activation retries. It returns `PN532_RESULT_OK` or a typed error. `pn532_sam_configuration()` remains public for applications that need to reconfigure SAM explicitly.
+Retarget `printf` to the project debug UART to see these messages. The initializer is `{0}` and works at file scope. `pn532_init()` fills the configuration, runs bus recovery if enabled, retries the firmware query according to the header settings, and configures SAM mode with finite passive-activation retries. It returns `PN532_RESULT_OK` or a typed error. `pn532_sam_configuration()` remains public for applications that need to reconfigure SAM explicitly.
 
 All calls block. Serialize calls using the same reader instance. The driver uses shared static workspaces, so it is not reentrant. `card_detected` is updated only by the detector functions: it becomes one on a successful tag poll and zero when no tag is reported; a communication error retains the previous state.
 

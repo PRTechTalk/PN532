@@ -37,11 +37,12 @@ Change these defaults in the header or set project-wide CMake definitions. I2C2 
 
 ## Common startup code
 
-Declare one reader instance and initialize it after CubeMX2 platform setup. `pn532_init()` binds the configured I2C handle, applies the defaults, optionally recovers a stuck bus, checks PN532 firmware and configures SAM mode with finite passive-activation retries.
+Declare one reader instance and initialize it after CubeMX2 platform setup. `pn532_init()` binds the configured I2C handle, applies the defaults, optionally recovers a stuck bus, checks PN532 firmware and configures SAM mode with finite passive-activation retries. The example prints startup status to the debug UART with `printf`; configure the application's normal `printf` retarget to that UART.
 
 ```c
 #include "main.h"
 #include "pn532_hal2.h"
+#include <stdio.h>
 
 static pn532_hal2_t nfc = PN532_HAL2_DEVICE_INITIALIZER;
 
@@ -50,11 +51,15 @@ int main(void)
     if (mx_system_init() != SYSTEM_OK)
         return -1;
 
-    if (pn532_init(&nfc) != PN532_RESULT_OK)
+    printf("Initializing PN532...\r\n");
+    int result = pn532_init(&nfc);
+    if (result != PN532_RESULT_OK)
     {
-        /* Handle reader initialization failure here. */
+        printf("PN532 initialization failed: %s (%d)\r\n",
+               pn532_result_string((pn532_result_t)result), result);
         while (1) { }
     }
+    printf("PN532 initialized; SAM configured.\r\n");
 
     /* Call one of the examples below from the application loop. */
     while (1)
