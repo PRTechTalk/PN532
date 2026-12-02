@@ -6,7 +6,7 @@ This guide documents the reusable PN532 reader library. The PN532 communicates w
 
 ## Build integration
 
-Copy the `pn532` folder into the STM32CubeMX2 project. The CMake snippet is also provided in [`cmake.txt`](cmake.txt). Add the driver and, with the default configuration, the optional I2C recovery helper to the CMake target:
+Copy the `pn532` folder into the STM32CubeMX2 project. The CMake snippet is also provided in [`CMakeLists.txt`](CMakeLists.txt). Add the driver and, with the default configuration, the optional I2C recovery helper to the CMake target:
 
 ```cmake
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE

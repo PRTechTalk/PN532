@@ -8,7 +8,7 @@ This library controls a PN532 reader. Its I2C connection is the host-to-reader t
 
 ## Add to an STM32CubeMX2 CMake project
 
-Copy the `pn532` folder into your project. The ready-to-copy CMake snippet is also available in [`cmake.txt`](cmake.txt). Add these files to the CMake target:
+Copy the `pn532` folder into your project. The ready-to-copy CMake snippet is also available in [`CMakeLists.txt`](CMakeLists.txt). Add these files to the CMake target:
 
 ```cmake
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
