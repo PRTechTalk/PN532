@@ -1,10 +1,16 @@
-# PN532 HAL2 library
+# PN532 NFC reader for STM32 HAL2 | PR TechTalk
 
-Maintained by **PR TechTalk**. YouTube: [@prtechtalk416](https://www.youtube.com/@prtechtalk416).
+[PR TechTalk](https://prtechtalk.com) · [YouTube](https://www.youtube.com/@PRTechTalk) · [GitHub profile](https://github.com/PRTechTalk)
 
 A reusable PN532 reader library for STM32 projects using STM32 HAL2 and CubeMX2 generated peripherals. The library owns PN532 commands, framing, tag activation, MIFARE Classic access, NDEF memory operations and NDEF record decoding. Application code configures the reader once, then calls the small public API.
 
 This library controls a PN532 reader. Its I2C connection is the host-to-reader transport; tag operations are performed by the PN532 over RF.
+
+## Start with a working example
+
+- [STM32C562 NFC reader project](https://github.com/PRTechTalk/STM32/tree/main/C562_NFC_cmake) — wiring and firmware for a NUCLEO-C562RE and an Elechouse PN532 V3 module over I²C.
+- [STM32C562 setup on YouTube](https://youtu.be/1n8oKX5A_04) — set up CubeMX2 and CMake and run a blink example. This video covers the board setup only. For PN532 wiring and reader configuration, use the project above.
+- [API guide](./API_GUIDE.md) — reference for integrating the driver into your own application.
 
 ## Add to an STM32CubeMX2 CMake project
 
